@@ -1,0 +1,197 @@
+# ==============================================================================
+# LogiFlow test stack: the whole system, isolated from any dev setup.
+#
+#   scripts/test-stack.sh up            # infra + migrations + all 7 services
+#   scripts/test-stack.sh up --infra-only   # infra only (enough for component tests)
+#   scripts/test-stack.sh down          # stop and delete all test data
+#
+# Differences from docker-compose.app.yml, all on purpose:
+#   - Its own compose project, network and volumes; no container_name, so it never clashes
+#     with the dev containers. Host ports are offset (13000, 15432, ...).
+#   - Every secret is inline and fake: no ../.env needed.
+#   - Emails go to Mailpit (SMTP capture with an HTTP API) so tests can read OTPs and invite links.
+#   - Dispatch timers are shortened so timeout / no-driver paths finish within a test.
+# ==============================================================================
+
+name: logiflow-test
+
+x-service-env: &service-env
+  # The image sets NODE_ENV=production; "test" keeps cookies non-secure over plain HTTP.
+  NODE_ENV: test
+  JWT_SECRET: test-jwt-secret-not-for-production
+  JWT_REFRESH_SECRET: test-jwt-refresh-secret-not-for-production
+  # identity-service won't boot without Google OAuth settings; these are placeholders (Google sign-in
+  # is not exercised by the tests).
+  GOOGLE_CLIENT_ID: test-google-client-id
+  GOOGLE_CLIENT_SECRET: test-google-client-secret
+  GOOGLE_CALLBACK_URL: http://localhost:13000/api/v1/auth/google/callback
+  FIELD_KEY_CURRENT: v1
+  FIELD_KEY_V1: bG9naWZsb3ctdGVzdC1maWVsZC1rZXktMzJieXRlcyE=
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  KAFKA_BROKER: kafka:29092
+  FRONTEND_URL: http://localhost:5173
+  # Each service reads <NAME>_PORT (not PORT) and the URLs of the services it calls.
+  GATEWAY_PORT: "3000"
+  IDENTITY_PORT: "3001"
+  SHIPMENT_PORT: "3002"
+  DISPATCH_PORT: "3003"
+  DRIVER_PORT: "3004"
+  TRACKING_PORT: "3005"
+  NOTIFICATION_PORT: "3006"
+  IDENTITY_URL: http://identity-service:3001
+  SHIPMENT_URL: http://shipment-service:3002
+  DISPATCH_URL: http://dispatch-service:3003
+  DRIVER_URL: http://driver-service:3004
+  TRACKING_URL: http://tracking-service:3005
+  NOTIFICATION_URL: http://notification-service:3006
+  IDENTITY_DATABASE_URL: postgresql://logiflow_admin:password123@postgres:5432/logiflow_identity?schema=public
+  SHIPMENT_DATABASE_URL: postgresql://logiflow_admin:password123@postgres:5432/logiflow_shipment?schema=public
+  DISPATCH_DATABASE_URL: postgresql://logiflow_admin:password123@postgres:5432/logiflow_dispatch?schema=public
+  DRIVER_DATABASE_URL: postgresql://logiflow_admin:password123@postgres:5432/logiflow_driver?schema=public
+  NOTIFICATION_DATABASE_URL: postgresql://logiflow_admin:password123@postgres:5432/logiflow_notification?schema=public
+  MONGO_URI: mongodb://mongo_admin:password123@mongodb:27017/logiflow_tracking?authSource=admin
+  # Mailpit: no auth, no TLS. Do not set SMTP_USER (it forces requireTLS).
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_SECURE: "false"
+  EMAIL_FROM: LogiFlow Test <noreply@logiflow.test>
+  # Tests send a distinct X-Forwarded-For per simulated user so the per-IP rate limits and the
+  # login lockout don't make one test throttle another.
+  TRUST_PROXY_HOPS: "1"
+  # Offers expire after 15s instead of 45s. A shipment with no driver waits 75s before failing:
+  # longer than one 60s retry tick, so "a driver frees up during the wait" is testable too.
+  DSP_ASSIGNMENT_TIMEOUT_SECONDS: "15"
+  DSP_NO_DRIVER_GRACE_SECONDS: "75"
+
+x-service: &service
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  environment: *service-env
+  restart: "no"
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    kafka: { condition: service_healthy }
+    mongodb: { condition: service_healthy }
+    mailpit: { condition: service_started }
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: logiflow_admin
+      POSTGRES_PASSWORD: password123
+      POSTGRES_DB: logiflow_identity
+    ports: ["15432:5432"]
+    volumes:
+      - ./init-dbs.sql:/docker-entrypoint-initdb.d/init-dbs.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U logiflow_admin -d logiflow_identity"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # Used by the running services (integration tests).
+  redis:
+    image: redis:7-alpine
+    ports: ["16379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # A second Redis for component tests, so their BullMQ queues, token blacklist and login
+  # counters never mix with the running services' (both suites can run at the same time).
+  redis-component:
+    image: redis:7-alpine
+    ports: ["16380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  mongodb:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: mongo_admin
+      MONGO_INITDB_ROOT_PASSWORD: password123
+    tmpfs: [/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topics are created up front by scripts/test-stack.sh, like production (Strimzi KafkaTopics).
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      CLUSTER_ID: flfA3hBhTxCQAAAAAAAAAQ
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:29092 --list"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.34
+    ports:
+      - "18025:8025" # web UI + API: http://localhost:18025
+      - "11025:1025" # SMTP, for component tests that send real email
+
+  # ---------------------------------------------------------------- services
+  identity-service:
+    <<: *service
+    build: { context: .., dockerfile: Dockerfile, args: { APP_NAME: identity-service } }
+
+  shipment-service:
+    <<: *service
+    build: { context: .., dockerfile: Dockerfile, args: { APP_NAME: shipment-service } }
+
+  dispatch-service:
+    <<: *service
+    build: { context: .., dockerfile: Dockerfile, args: { APP_NAME: dispatch-service } }
+
+  driver-service:
+    <<: *service
+    build: { context: .., dockerfile: Dockerfile, args: { APP_NAME: driver-service } }
+
+  tracking-service:
+    <<: *service
+    build: { context: .., dockerfile: Dockerfile, args: { APP_NAME: tracking-service } }
+
+  notification-service:
+    <<: *service
+    build: { context: .., dockerfile: Dockerfile, args: { APP_NAME: notification-service } }
+
+  api-gateway:
+    <<: *service
+    build: { context: .., dockerfile: Dockerfile, args: { APP_NAME: api-gateway } }
+    ports: ["13000:3000"]
+    depends_on:
+      - identity-service
+      - shipment-service
+      - dispatch-service
+      - driver-service
+      - tracking-service
+      - notification-service

@@ -42,7 +42,12 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./apps/logiflow/test/jest-e2e.json"
+    "test:e2e": "jest --config ./apps/logiflow/test/jest-e2e.json",
+    "test:component": "jest --config test/jest.component.config.js --forceExit",
+    "test:integration": "jest --config test/jest.integration.config.js",
+    "test:stack:up": "bash scripts/test-stack.sh up",
+    "test:stack:down": "bash scripts/test-stack.sh down",
+    "test:stack:logs": "bash scripts/test-stack.sh logs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
