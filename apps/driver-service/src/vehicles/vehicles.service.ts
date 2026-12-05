@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { PLATFORM_TENANT_ID } from '@app/contracts';
 import { TENANT_PRISMA } from '../prisma/prisma.module';
 import { DriversService } from '../drivers/drivers.service';
@@ -22,16 +22,24 @@ export class VehiclesService {
         });
     }
 
-    list() {
-        return this.db.vehicle.findMany({ orderBy: { createdAt: 'desc' } });
+    // Tenant scoping is skipped for SUPER_ADMIN, so the platform admin is limited to the platform
+    // fleet here explicitly: it must never see or change a business's own vehicles.
+    list(actor?: { role?: string }) {
+        const where = actor?.role === 'SUPER_ADMIN' ? { tenantId: PLATFORM_TENANT_ID } : {};
+        return this.db.vehicle.findMany({ where, orderBy: { createdAt: 'desc' } });
     }
 
-    async assign(vehicleId: string, driverId: string) {
+    async assign(vehicleId: string, driverId: string, actor: { role?: string }) {
         const vehicle = await this.db.vehicle.findUnique({ where: { id: vehicleId } });
         if (!vehicle) throw new NotFoundException('Vehicle not found');
+        this.driversService.assertActorMayManage(vehicle.tenantId, actor);
 
         const driver = await this.db.driver.findUnique({ where: { id: driverId } });
         if (!driver) throw new NotFoundException('Driver not found');
+        this.driversService.assertActorMayManage(driver.tenantId, actor);
+        if (driver.tenantId !== vehicle.tenantId) {
+            throw new BadRequestException('A vehicle can only be assigned to a driver of the same fleet');
+        }
 
         await this.db.$transaction(async (tx: any) => {
             // 1. If this vehicle was assigned to a different driver, unassign that driver
@@ -68,7 +76,11 @@ export class VehiclesService {
         return { vehicleId, driverId };
     }
 
-    async setMaintenance(vehicleId: string, state: 'OPERATIONAL' | 'IN_MAINTENANCE') {
+    async setMaintenance(vehicleId: string, state: 'OPERATIONAL' | 'IN_MAINTENANCE', actor: { role?: string }) {
+        const existing = await this.db.vehicle.findUnique({ where: { id: vehicleId } });
+        if (!existing) throw new NotFoundException('Vehicle not found');
+        this.driversService.assertActorMayManage(existing.tenantId, actor);
+
         const vehicle = await this.db.vehicle.update({ where: { id: vehicleId }, data: { maintenanceState: state } });
         // If this vehicle's driver is currently AVAILABLE or ON_BREAK, flip them OFFLINE —
         // they can't keep showing as a candidate or resume availability with a down vehicle.

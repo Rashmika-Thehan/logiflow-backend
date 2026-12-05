@@ -112,7 +112,13 @@ export class TripsService implements OnApplicationBootstrap {
     async onAssigned(shipmentId?: string, driverId?: string) {
         if (!shipmentId || !driverId) return;
         const trip: any = await this.trips
-            .findOneAndUpdate({ shipmentId, status: { $nin: TERMINAL } }, { $set: { driverId } }, { returnDocument: 'after' })
+            // A new carrier starts a fresh journey: drop the end time a previous unassignment left
+            // behind, or replay() would search a window that ends before this driver's pickup.
+            .findOneAndUpdate(
+                { shipmentId, status: { $nin: TERMINAL } },
+                { $set: { driverId }, $unset: { carrierEndedAt: '' } },
+                { returnDocument: 'after' },
+            )
             .lean();
         if (trip?.status === 'IN_TRANSIT') await this.positions.addTrip(driverId, shipmentId, trip.tenantId, trip.destLat, trip.destLng);
     }

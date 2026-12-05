@@ -5,6 +5,7 @@ metadata:
   namespace: logiflow
 data:
   NODE_ENV: "production"
+  COOKIE_SECURE: "true" # frontend and API are on different sites: Secure + SameSite=None
   FRONTEND_URL: "https://logiflow.rashmikathehan.workers.dev"
   TRUST_PROXY_HOPS: "1"
   REDIS_HOST: "redis.logiflow.svc.cluster.local"
@@ -17,6 +18,7 @@ data:
   DSP_WEIGHT_CAPACITY: "0.3"
   DSP_WEIGHT_WORKLOAD: "0.2"
   DSP_ASSIGNMENT_TIMEOUT_SECONDS: "300"
+  DSP_NO_DRIVER_GRACE_SECONDS: "600" # keep retrying a shipment with no driver for 10 min before failing it
   FIELD_KEY_CURRENT: "v1"
   IDENTITY_URL: "http://identity-service.logiflow.svc.cluster.local:3001"
   SHIPMENT_URL: "http://shipment-service.logiflow.svc.cluster.local:3002"

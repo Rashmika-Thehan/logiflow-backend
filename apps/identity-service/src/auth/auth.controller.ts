@@ -8,10 +8,14 @@ import { GoogleAuthGuard } from './guards/google-auth.guard';
 import { Public } from '@app/common';
 import { Throttle } from '@nestjs/throttler';
 
+// Secure by default in production; COOKIE_SECURE overrides either way. A Secure cookie is also sent
+// cross-site (SameSite=None), which the frontend on its own domain needs. CSRF is covered by the
+// gateway's Origin check.
+const COOKIE_SECURE = (process.env.COOKIE_SECURE ?? String(process.env.NODE_ENV === 'production')) === 'true';
 const COOKIE_OPTIONS = {
     httpOnly: true,
-    secure: process.env.COOKIE_SECURE === 'true',
-    sameSite: (process.env.COOKIE_SECURE === 'true' ? 'none' : 'lax') as 'none' | 'lax',
+    secure: COOKIE_SECURE,
+    sameSite: (COOKIE_SECURE ? 'none' : 'lax') as 'none' | 'lax',
 };
 
 @Controller('auth')
@@ -69,8 +73,9 @@ export class AuthController {
     @Post('logout')
     async logout(@Req() req: any, @Body('refreshToken') bodyRefreshToken: string | undefined, @Res({ passthrough: true }) res: Response) {
         await this.authService.logout(req.user, req.cookies?.refreshToken || bodyRefreshToken);
-        res.clearCookie('accessToken');
-        res.clearCookie('refreshToken');
+        // Same attributes as when set: a browser ignores a clear for a SameSite=None cookie without them.
+        res.clearCookie('accessToken', COOKIE_OPTIONS);
+        res.clearCookie('refreshToken', COOKIE_OPTIONS);
         return { success: true };
     }
 

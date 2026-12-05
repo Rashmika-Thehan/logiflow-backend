@@ -12,6 +12,16 @@ export class AssignmentLifecycleService {
     async onShipmentStatusChanged(tenantId: string, shipmentId: string, to: string) {
         if (!['DELIVERED', 'FAILED', 'CANCELLED'].includes(to)) return;
 
+        // A shipment that closed while waiting for a driver must never be offered later. Taken under
+        // the same per-shipment lock as dispatch, so an in-flight retry sees the row closed.
+        await this.prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('dispatch_shipment'), hashtext(${shipmentId}))`;
+            await tx.assignment.updateMany({
+                where: { tenantId, shipmentId, status: 'NO_CANDIDATES' },
+                data: { status: 'CANCELLED', respondBy: null },
+            });
+        });
+
         const active = await this.prisma.assignment.findMany({
             where: { tenantId, shipmentId, status: { in: ['PENDING_ACCEPTANCE', 'ACCEPTED'] } },
         });

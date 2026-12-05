@@ -39,6 +39,7 @@ export class ShipmentsController {
         return this.shipmentsService.get(id);
     }
 
+    @UseGuards(RolesGuard)
     @Roles('DRIVER')
     @Get(':id/driver-view')
     driverView(@Param('id') id: string, @Req() req: any) {

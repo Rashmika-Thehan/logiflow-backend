@@ -17,20 +17,20 @@ export class VehiclesController {
 
     @Roles('BUSINESS_ADMIN', 'DISPATCHER', 'SUPER_ADMIN')
     @Get()
-    list() {
-        return this.vehiclesService.list();
+    list(@Req() req: any) {
+        return this.vehiclesService.list(req.user);
     }
 
     @Roles('BUSINESS_ADMIN', 'SUPER_ADMIN')
     @Patch(':id/assign/:driverId')
-    assign(@Param('id') id: string, @Param('driverId') driverId: string) {
-        return this.vehiclesService.assign(id, driverId);
+    assign(@Param('id') id: string, @Param('driverId') driverId: string, @Req() req: any) {
+        return this.vehiclesService.assign(id, driverId, req.user);
     }
 
     @Roles('BUSINESS_ADMIN', 'SUPER_ADMIN')
     @Patch(':id/maintenance')
-    setMaintenance(@Param('id') id: string, @Body('state') state: 'OPERATIONAL' | 'IN_MAINTENANCE') {
-        return this.vehiclesService.setMaintenance(id, state);
+    setMaintenance(@Param('id') id: string, @Body('state') state: 'OPERATIONAL' | 'IN_MAINTENANCE', @Req() req: any) {
+        return this.vehiclesService.setMaintenance(id, state, req.user);
     }
 
     @Roles('BUSINESS_ADMIN', 'SUPER_ADMIN')

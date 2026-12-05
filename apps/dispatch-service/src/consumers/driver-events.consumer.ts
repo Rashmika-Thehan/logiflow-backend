@@ -110,12 +110,21 @@ export class DriverEventsConsumer implements OnModuleInit, OnModuleDestroy {
 
                             if (envelope.type === EVENT_TYPES.DRIVER_UNASSIGNED) {
                                 const { shipmentId, driverId, assignmentId, reason } = envelope.payload as any;
-                                await this.db.$transaction(async (tx: any) => {
+                                const dropped = await this.db.$transaction(async (tx: any) => {
                                     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('dispatch_shipment'), hashtext(${shipmentId}))`;
-                                    await tx.assignment.updateMany({
-                                        where: { shipmentId, status: { in: ['PENDING_ACCEPTANCE', 'ACCEPTED'] } },
+                                    // Cancel only the assignment this driver dropped. By the time a late drop event
+                                    // arrives, the shipment may already be offered to (or accepted by) someone else,
+                                    // and that newer assignment must not be touched.
+                                    const result = await tx.assignment.updateMany({
+                                        where: {
+                                            shipmentId,
+                                            driverId,
+                                            ...(assignmentId ? { id: assignmentId } : {}),
+                                            status: { in: ['PENDING_ACCEPTANCE', 'ACCEPTED'] },
+                                        },
                                         data: { status: 'CANCELLED' },
                                     });
+                                    if (result.count === 0) return false; // replayed, or already superseded
                                     // Forward to DISPATCH_EVENTS so shipment-service regresses back to DISPATCHING
                                     await tx.outboxEvent.create({
                                         data: {
@@ -124,7 +133,12 @@ export class DriverEventsConsumer implements OnModuleInit, OnModuleDestroy {
                                             payload: { shipmentId, driverId, assignmentId, reason: reason ?? 'DRIVER_DROPPED' },
                                         },
                                     });
+                                    return true;
                                 });
+                                if (!dropped) {
+                                    this.logger.debug(`Drop of ${assignmentId ?? shipmentId} by ${driverId} no longer applies; not redispatching`);
+                                    return;
+                                }
 
                                 const pastAssignments = await this.db.assignment.findMany({
                                     where: { shipmentId },

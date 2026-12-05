@@ -5,6 +5,9 @@ import { DRIVER_DIRECTORY_PORT, DriverDirectoryPort, DriverPool } from '../drive
 import { isEligible, rankCandidates, ShipmentForMatching } from './scoring';
 
 const TIMEOUT_SECONDS = Number(process.env.DSP_ASSIGNMENT_TIMEOUT_SECONDS ?? 45);
+// How long a shipment with no eligible driver keeps waiting (and being retried every minute)
+// before dispatch gives up, fails it, and alerts a dispatcher. 0 = fail immediately.
+const NO_DRIVER_GRACE_SECONDS = Number(process.env.DSP_NO_DRIVER_GRACE_SECONDS ?? 600);
 const DEFAULT_SETTINGS = { allowPlatformDrivers: false, maxOwnAttempts: 3 };
 
 // What a driver may see BEFORE accepting: enough to decide, nothing that identifies the customer. The
@@ -64,7 +67,15 @@ export class MatchingService {
         return { winner: undefined, pool: undefined };
     }
 
-    async assign(tenantId: string, shipmentId: string, shipment: ShipmentForMatching, excludeDriverIds: string[] = [],): Promise<any> {
+    // opts.retryOf: the waiting (NO_CANDIDATES) row a retry was started for. If that row was closed in
+    // the meantime (shipment cancelled, retried by an operator, or given up), the retry does nothing.
+    async assign(
+        tenantId: string,
+        shipmentId: string,
+        shipment: ShipmentForMatching,
+        excludeDriverIds: string[] = [],
+        opts: { retryOf?: string } = {},
+    ): Promise<any> {
         // Quick exit if an assignment for this shipment was already accepted or is currently pending
         const existing = await this.db.assignment.findFirst({
             where: { shipmentId, status: { in: ['ACCEPTED', 'PENDING_ACCEPTANCE'] } },
@@ -90,24 +101,35 @@ export class MatchingService {
                     if (alreadyHandled) {
                         return { kind: 'DONE' as const, assignment: alreadyHandled };
                     }
+                    if (opts.retryOf) {
+                        const waiting = await tx.assignment.findFirst({ where: { id: opts.retryOf } });
+                        if (waiting?.status !== 'NO_CANDIDATES') return { kind: 'DONE' as const, assignment: waiting };
+                    }
 
-                    // 2. No eligible driver available in either pool
+                    // 2. No eligible driver available in either pool: wait (one row per shipment), then give up
                     if (!winner) {
+                        const waiting = await tx.assignment.findFirst({
+                            where: { shipmentId, status: 'NO_CANDIDATES' },
+                            orderBy: { createdAt: 'asc' },
+                        });
+                        if (waiting) {
+                            if (!waiting.respondBy || waiting.respondBy <= new Date()) await this.giveUp(tx, waiting);
+                            return { kind: 'DONE' as const, assignment: waiting };
+                        }
                         const assignment = await tx.assignment.create({
                             data: {
                                 shipmentId,
                                 status: 'NO_CANDIDATES',
                                 shipmentSnapshot: shipment as any,
+                                // for a NO_CANDIDATES row, respondBy is the end of the grace period
+                                respondBy: new Date(Date.now() + Math.max(0, NO_DRIVER_GRACE_SECONDS) * 1000),
                             },
                         });
-                        await tx.outboxEvent.create({
-                            data: {
-                                topic: KAFKA_TOPICS.DISPATCH_EVENTS,
-                                eventType: EVENT_TYPES.DISPATCH_FAILED,
-                                payload: { shipmentId, reason: 'NO_ELIGIBLE_DRIVER' },
-                            },
-                        });
-                        this.logger.warn(`No eligible driver for shipment ${shipmentId}`);
+                        if (NO_DRIVER_GRACE_SECONDS <= 0) {
+                            await this.giveUp(tx, assignment);
+                        } else {
+                            this.logger.warn(`No eligible driver for shipment ${shipmentId}; retrying for up to ${NO_DRIVER_GRACE_SECONDS}s`);
+                        }
                         return { kind: 'DONE' as const, assignment };
                     }
 
@@ -124,7 +146,9 @@ export class MatchingService {
                         return { kind: 'RETRY' as const, conflictDriverId: winner.driverId };
                     }
 
-                    // 4. Create the pending offer
+                    // 4. Create the pending offer. It ends any wait for a driver: if this offer later
+                    //    times out with nobody left, a fresh grace period starts.
+                    await this.closeWaiting(tx, shipmentId);
                     const assignment = await tx.assignment.create({
                         data: {
                             shipmentId,
@@ -173,6 +197,31 @@ export class MatchingService {
         }
     }
 
+    // Grace period over and still no driver: close the waiting row and fail the shipment (one event,
+    // one dispatcher alert). The conditional update makes a concurrent second give-up a no-op.
+    private async giveUp(tx: any, waiting: { id: string; shipmentId: string }) {
+        const closed = await tx.assignment.updateMany({
+            where: { id: waiting.id, status: 'NO_CANDIDATES' },
+            data: { status: 'CANCELLED', respondBy: null, respondedAt: new Date() },
+        });
+        if (closed.count === 0) return;
+        await tx.outboxEvent.create({
+            data: {
+                topic: KAFKA_TOPICS.DISPATCH_EVENTS,
+                eventType: EVENT_TYPES.DISPATCH_FAILED,
+                payload: { shipmentId: waiting.shipmentId, reason: 'NO_ELIGIBLE_DRIVER' },
+            },
+        });
+        this.logger.warn(`No eligible driver for shipment ${waiting.shipmentId} within the grace period; failing it`);
+    }
+
+    private closeWaiting(tx: any, shipmentId: string) {
+        return tx.assignment.updateMany({
+            where: { shipmentId, status: 'NO_CANDIDATES' },
+            data: { status: 'CANCELLED', respondBy: null },
+        });
+    }
+
     redispatch(tenantId: string, shipmentId: string, shipment: ShipmentForMatching, excludeDriverIds: string[]) {
         return this.assign(tenantId, shipmentId, shipment, excludeDriverIds);
     }
@@ -209,6 +258,7 @@ export class MatchingService {
                 }
             }
 
+            await this.closeWaiting(tx, shipmentId);
             const assignment = await tx.assignment.create({
                 data: {
                     shipmentId, driverId, pool: candidate.pool, status: 'PENDING_ACCEPTANCE',

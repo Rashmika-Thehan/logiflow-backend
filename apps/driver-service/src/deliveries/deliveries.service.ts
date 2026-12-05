@@ -115,8 +115,10 @@ export class DeliveriesService {
                     },
                 },
             });
-            await this.driversService.applyShiftStatus(driverId, 'AVAILABLE', tx);
         });
+        // Same release path as finishing a delivery: stays BUSY while other accepted jobs remain,
+        // and goes OFFLINE instead of AVAILABLE if the licence, insurance or vehicle no longer qualifies.
+        await this.driversService.releaseIfIdle(driverId);
 
         return { ok: true, dropped: true };
     }
