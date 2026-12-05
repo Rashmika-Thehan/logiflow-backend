@@ -1,0 +1,136 @@
+# LogiFlow Kafka cluster, managed by the Strimzi operator (1.3.1, Kafka 4.3.2, KRaft).
+#
+#   3 controller-only nodes  -> cluster metadata and leader election (no messages)
+#   3 broker-only nodes      -> store and serve messages
+#
+# Survives 1 controller AND 1 broker down at the same time, without losing a confirmed write
+# (replication factor 3, min.insync.replicas 2, producers acks=all).
+#
+# Apps connect to: logiflow-kafka-kafka-bootstrap.logiflow.svc.cluster.local:9092
+# Install order and operations: see k8s/kafka/README.md
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: controller
+  namespace: logiflow
+  labels:
+    strimzi.io/cluster: logiflow-kafka
+spec:
+  replicas: 3
+  roles:
+    - controller
+  storage:
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 2Gi # metadata log only, stays in the MB range
+        deleteClaim: false # keep the data if the cluster resource is deleted
+  jvmOptions:
+    "-Xms": 384m
+    "-Xmx": 384m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 768Mi
+  template:
+    pod:
+      affinity:
+        # "preferred", not "required": on today's single server all 3 still schedule.
+        # Once more nodes join the k3s cluster, Kubernetes spreads them one per machine.
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    strimzi.io/cluster: logiflow-kafka
+                    strimzi.io/pool-name: controller
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: broker
+  namespace: logiflow
+  labels:
+    strimzi.io/cluster: logiflow-kafka
+spec:
+  replicas: 3
+  roles:
+    - broker
+  storage:
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 20Gi # ~1-2 GB used at current load; the rest is headroom
+        deleteClaim: false
+  jvmOptions:
+    # Small heap on purpose: Kafka serves reads from the OS page cache, so the remaining
+    # pod memory is what makes it fast.
+    "-Xms": 1g
+    "-Xmx": 1g
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1536Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+  template:
+    pod:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    strimzi.io/cluster: logiflow-kafka
+                    strimzi.io/pool-name: broker
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: logiflow-kafka
+  namespace: logiflow
+spec:
+  kafka:
+    version: 4.3.2
+    metadataVersion: 4.3-IV0
+    listeners:
+      # In-cluster only, no TLS: same as before. Nothing outside the cluster reaches Kafka.
+      - name: plain
+        port: 9092
+        type: internal
+        tls: false
+    config:
+      # --- durability: every message on 3 brokers, a write confirmed once 2 have it ---
+      default.replication.factor: 3
+      min.insync.replicas: 2
+      offsets.topic.replication.factor: 3
+      transaction.state.log.replication.factor: 3
+      transaction.state.log.min.isr: 2
+      # never let an out-of-date replica become leader (that silently drops messages)
+      unclean.leader.election.enable: false
+      # --- topics are declared in kafka-topics.yaml, never created by accident ---
+      auto.create.topics.enable: false
+      num.partitions: 6
+      # --- default retention; each topic overrides it in kafka-topics.yaml ---
+      log.retention.hours: 168
+  entityOperator:
+    # Topic Operator: turns the KafkaTopic resources in kafka-topics.yaml into real topics.
+    topicOperator:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 256Mi
+        limits:
+          cpu: 250m
+          memory: 384Mi

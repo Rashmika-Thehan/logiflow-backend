@@ -1,0 +1,84 @@
+# Topics used by LogiFlow (names must match libs/contracts/src/kafka-topics.ts).
+# The broker has auto.create.topics.enable=false, so a topic missing here does not exist.
+#
+# Partitions = how many consumers of one group can work in parallel. Messages are keyed by
+# tenantId, so one company's events stay in order on one partition. Pick generously:
+# adding partitions later moves keys to different partitions and briefly breaks that order.
+#
+# segment.ms: Kafka deletes old data one closed segment at a time, and the default segment
+# lives 7 days. Shorter segments make retention.ms actually take effect on time.
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: shipment.events
+  namespace: logiflow
+  labels:
+    strimzi.io/cluster: logiflow-kafka
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    retention.ms: 1209600000 # 14 days; tracking-service rebuilds its read model from here
+    segment.ms: 86400000 # 1 day
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: dispatch.events
+  namespace: logiflow
+  labels:
+    strimzi.io/cluster: logiflow-kafka
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    retention.ms: 1209600000 # 14 days
+    segment.ms: 86400000 # 1 day
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: driver.events
+  namespace: logiflow
+  labels:
+    strimzi.io/cluster: logiflow-kafka
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    retention.ms: 1209600000 # 14 days; dispatch's driver feed rebuilds from here
+    segment.ms: 86400000 # 1 day
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: tracking.events
+  namespace: logiflow
+  labels:
+    strimzi.io/cluster: logiflow-kafka
+spec:
+  partitions: 12 # GPS traffic: by far the busiest topic
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    retention.ms: 86400000 # 24 hours; only recent positions matter, history is in MongoDB
+    segment.ms: 21600000 # 6 hours
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: notification.requests
+  namespace: logiflow
+  labels:
+    strimzi.io/cluster: logiflow-kafka
+spec:
+  partitions: 3 # low volume
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    retention.ms: 259200000 # 3 days; carries recipient emails and encrypted OTPs, keep short
+    segment.ms: 43200000 # 12 hours

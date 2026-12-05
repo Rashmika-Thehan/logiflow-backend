@@ -9,7 +9,9 @@ data:
   TRUST_PROXY_HOPS: "1"
   REDIS_HOST: "redis.logiflow.svc.cluster.local"
   REDIS_PORT: "6379"
-  KAFKA_BROKER: "kafka.logiflow.svc.cluster.local:9092"
+  # Strimzi bootstrap Service (k8s/kafka/kafka-cluster.yaml). Clients use it only to discover
+  # the 3 brokers; after that they talk to each broker directly.
+  KAFKA_BROKER: "logiflow-kafka-kafka-bootstrap.logiflow.svc.cluster.local:9092"
   ACCESS_COOKIE_NAME: "accessToken"
   JWT_EXPIRES_IN: "15m"
   JWT_REFRESH_EXPIRES_IN: "5d"

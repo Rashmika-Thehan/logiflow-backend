@@ -75,11 +75,20 @@ kubectl apply -f k8s/configmap.yaml
 ```
 
 ### Step 3: Deploy Infrastructure State
-Deploy foundational infrastructure components (`postgres`, `redis`, `mongo`, `kafka`, and `kafka-ui`) first.
-* **Stateful Consideration:** When running message brokers like Apache Kafka in KRaft mode inside Kubernetes, ensure you set `enableServiceLinks: false` in the pod spec. This prevents Kubernetes from automatically injecting conflicting environment variables for every active service in the namespace.
+Deploy foundational infrastructure components (`postgres`, `redis`, `mongo`, and `kafka-ui`) first:
 ```bash
+kubectl apply -f k8s/infra/pvc.yaml
 kubectl apply -f k8s/infra/infrastructure.yaml
 ```
+
+Kafka is not in that file. It runs as a 6-node cluster (3 controllers + 3 brokers) managed by the **Strimzi** operator. Install it before the microservices:
+```bash
+./scripts/install-strimzi.sh                              # operator (once; re-run to upgrade)
+kubectl apply -f k8s/kafka/kafka-cluster.yaml             # controllers, brokers, cluster config
+kubectl -n logiflow wait kafka/logiflow-kafka --for=condition=Ready --timeout=600s
+kubectl apply -f k8s/kafka/kafka-topics.yaml              # topics, partitions, replicas, retention
+```
+Full details, sizing and day-2 commands: [k8s/kafka/README.md](kafka/README.md).
 
 ### Step 4: Deploy Microservices
 Once databases and message brokers report a healthy `1/1 Running` status, deploy your application microservices:
